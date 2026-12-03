@@ -1,0 +1,11 @@
+@tailwind base;@tailwind components;@tailwind utilities;
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{@apply bg-midnight text-ivory font-sans antialiased}
+:focus-visible{outline:2px solid #55D6E8;outline-offset:2px}
+.blueprint{background-image:linear-gradient(rgba(85,214,232,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(85,214,232,.07) 1px,transparent 1px);background-size:48px 48px;animation:drift 24s linear infinite}
+@keyframes drift{to{background-position:48px 48px}}
+@keyframes scan{0%{transform:translateX(-10%)}100%{transform:translateX(110%)}}
+.scanline{animation:scan 5s ease-in-out infinite alternate}
+@keyframes pulse-ring{0%{r:7;opacity:.8}100%{r:20;opacity:0}}
+.pulse{animation:pulse-ring 2.2s ease-out infinite}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
