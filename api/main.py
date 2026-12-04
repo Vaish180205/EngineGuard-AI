@@ -266,18 +266,9 @@ def create_features(data: pd.DataFrame) -> pd.DataFrame:
 @lru_cache(maxsize=1)
 def get_shap_explainer():
 
-    background = pd.read_csv(
-        TRAIN_FEATURES_PATH,
-        usecols=MODEL_FEATURES,
-    ).sample(
-        n=20,
-        random_state=42
-    )
-
     return shap.TreeExplainer(
         rul_model,
-        data=background,
-        feature_perturbation="interventional",
+        feature_perturbation="tree_path_dependent",
         model_output="raw",
     )
 
@@ -673,29 +664,88 @@ def frontend_explanation(engine_id: int):
 
     latest = features.tail(1).copy()
 
-    X = latest[MODEL_FEATURES]
+    return create_explanations(latest)[0]
 
-    explainer = get_shap_explainer()
 
-    shap_values = explainer.shap_values(X)
+@app.get(
+    "/api/explanations",
+    response_model=list[ExplanationResponse],
+)
+def frontend_explanations():
 
-    values = np.asarray(shap_values).reshape(-1)
+    engine_ids = (
+        load_test_data()["engine_id"]
+        .drop_duplicates()
+        .head(20)
+        .tolist()
+    )
 
-    contributions = [
-        {
-            "feature": feature.replace("sensor_", "s_", 1),
-            "shap": float(value),
-        }
-        for feature, value in zip(MODEL_FEATURES, values)
+    if not engine_ids:
+        return []
+
+    engines = [
+        engine_readings(int(engine_id))
+        for engine_id in engine_ids
     ]
 
-    return {
-        "engine_id": engine_id,
-        "base_value": float(
-            np.asarray(explainer.expected_value).reshape(-1)[0]
-        ),
-        "contributions": contributions,
-    }
+    features = create_features(
+        pd.concat(engines, ignore_index=True)
+    )
+
+    latest = (
+        features.groupby("engine_id", sort=True)
+        .tail(1)
+        .copy()
+    )
+
+    if latest.empty:
+        return []
+
+    return create_explanations(latest)
+
+
+def create_explanations(latest: pd.DataFrame) -> list[dict]:
+
+    X = latest[MODEL_FEATURES]
+    explainer = get_shap_explainer()
+    shap_values = explainer.shap_values(X)
+
+    if isinstance(shap_values, list):
+        shap_values = shap_values[0]
+
+    values = np.asarray(shap_values)
+
+    if values.ndim == 1:
+        values = values.reshape(1, -1)
+
+    if values.shape != (len(latest), len(MODEL_FEATURES)):
+        raise RuntimeError(
+            "SHAP returned values with an unexpected shape: "
+            f"{values.shape}."
+        )
+
+    base_value = float(
+        np.asarray(explainer.expected_value).reshape(-1)[0]
+    )
+
+    explanations = []
+
+    for row_index, (_, row) in enumerate(latest.iterrows()):
+        contributions = [
+            {
+                "feature": feature.replace("sensor_", "s_", 1),
+                "shap": float(value),
+            }
+            for feature, value in zip(MODEL_FEATURES, values[row_index])
+        ]
+
+        explanations.append({
+            "engine_id": int(row["engine_id"]),
+            "base_value": base_value,
+            "contributions": contributions,
+        })
+
+    return explanations
 
 
 # --------------------------------------------------
