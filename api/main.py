@@ -5,6 +5,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
+import shap
 import joblib
 import numpy as np
 import pandas as pd
@@ -23,14 +24,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = PROJECT_ROOT / "models"
 DATA_PATH = PROJECT_ROOT / "data"
 
-TRAIN_FEATURES_PATH = (
-    DATA_PATH / "processed" / "train_FD001_features.csv"
-)
-
+TRAIN_FEATURES_PATH = DATA_PATH / "processed" / "train_FD001_features.csv"
 TEST_DATA_PATH = DATA_PATH / "raw" / "test_FD001.txt"
-TEST_PREDICTIONS_PATH = (
-    DATA_PATH / "processed" / "capped_rf_test_predictions.csv"
-)
+TEST_PREDICTIONS_PATH = DATA_PATH / "processed" / "capped_rf_test_predictions.csv"
 MODEL_METRICS_PATH = DATA_PATH / "processed" / "final_model_comparison.csv"
 
 
@@ -97,8 +93,13 @@ RAW_COLUMNS = (
 FRONTEND_SENSOR_IDS = (2, 3, 4, 7, 11, 8, 9, 12, 15, 21)
 
 
+# --------------------------------------------------
+# DATA LOADING
+# --------------------------------------------------
+
 @lru_cache(maxsize=1)
 def load_test_data() -> pd.DataFrame:
+
     if not TEST_DATA_PATH.exists():
         raise HTTPException(
             status_code=503,
@@ -106,6 +107,7 @@ def load_test_data() -> pd.DataFrame:
         )
 
     data = pd.read_csv(TEST_DATA_PATH, sep=r"\s+", header=None)
+
     if data.shape[1] != len(RAW_COLUMNS):
         raise RuntimeError(
             f"Expected {len(RAW_COLUMNS)} columns in NASA FD001 test data, "
@@ -113,19 +115,31 @@ def load_test_data() -> pd.DataFrame:
         )
 
     data.columns = RAW_COLUMNS
-    return data.sort_values(["engine_id", "cycle"]).reset_index(drop=True)
+
+    return data.sort_values(
+        ["engine_id", "cycle"]
+    ).reset_index(drop=True)
 
 
 def engine_readings(engine_id: int) -> pd.DataFrame:
+
     data = load_test_data()
+
     engine = data[data["engine_id"] == engine_id].copy()
+
     if engine.empty:
-        raise HTTPException(status_code=404, detail="Engine ID not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Engine ID not found."
+        )
+
     return engine
 
 
 def prediction_response(result: dict, latency_ms: float) -> dict:
+
     rul = float(result["predicted_rul"])
+
     if rul <= 25:
         health = "critical"
     elif rul <= 60:
@@ -144,7 +158,7 @@ def prediction_response(result: dict, latency_ms: float) -> dict:
 
 
 # --------------------------------------------------
-# INPUT SCHEMA
+# INPUT SCHEMAS
 # --------------------------------------------------
 
 class PredictionRequest(BaseModel):
@@ -242,9 +256,30 @@ def create_features(data: pd.DataFrame) -> pd.DataFrame:
 
         data[f"{sensor}_trend"] = grouped.diff()
 
-    data = data.dropna().copy()
+    return data.dropna().copy()
 
-    return data
+
+# --------------------------------------------------
+# CACHED SHAP EXPLAINER
+# --------------------------------------------------
+
+@lru_cache(maxsize=1)
+def get_shap_explainer():
+
+    background = pd.read_csv(
+        TRAIN_FEATURES_PATH,
+        usecols=MODEL_FEATURES,
+    ).sample(
+        n=20,
+        random_state=42
+    )
+
+    return shap.TreeExplainer(
+        rul_model,
+        data=background,
+        feature_perturbation="interventional",
+        model_output="raw",
+    )
 
 
 # --------------------------------------------------
@@ -289,13 +324,10 @@ def run_prediction(data: pd.DataFrame):
     )
 
     X_rul = latest[MODEL_FEATURES]
-
     X_anomaly = latest[ANOMALY_FEATURES]
 
     rul_predictions = rul_model.predict(X_rul)
-
     anomaly_predictions = anomaly_model.predict(X_anomaly)
-
     anomaly_scores = anomaly_model.decision_function(X_anomaly)
 
     results = []
@@ -331,7 +363,7 @@ def run_prediction(data: pd.DataFrame):
 
 
 # --------------------------------------------------
-# API ROUTES
+# GENERAL API ROUTES
 # --------------------------------------------------
 
 @app.get("/")
@@ -419,7 +451,6 @@ def predict(request: PredictionRequest):
     try:
 
         data = pd.DataFrame(request.readings)
-
         results = run_prediction(data)
 
         return {
@@ -449,17 +480,20 @@ def predict(request: PredictionRequest):
 
 
 # --------------------------------------------------
-# FRONTEND API CONTRACT
+# FRONTEND API ROUTES
 # --------------------------------------------------
 
 @app.get("/api/health", response_model=HealthResponse)
 def frontend_health():
+
     return {"status": "healthy"}
 
 
 @app.get("/api/engines", response_model=list[EngineSummaryResponse])
 def frontend_engines():
+
     data = load_test_data()
+
     return [
         {
             "engine_id": int(engine_id),
@@ -475,7 +509,9 @@ def frontend_engines():
     response_model_exclude_unset=True,
 )
 def frontend_sensors(engine_id: int):
+
     engine = engine_readings(engine_id)
+
     return {
         "engine_id": engine_id,
         "cycles": engine["cycle"].astype(int).tolist(),
@@ -492,27 +528,45 @@ def frontend_sensors(engine_id: int):
     response_model_exclude_unset=True,
 )
 def frontend_prediction(engine_id: int):
+
     engine = engine_readings(engine_id)
     started = perf_counter()
+
     try:
         results = run_prediction(engine)
+
     except ValueError as error:
+
         if "at least 3 consecutive" in str(error):
             return None
-        raise HTTPException(status_code=400, detail=str(error)) from error
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        ) from error
 
     if not results:
         return None
-    return prediction_response(results[0], (perf_counter() - started) * 1000)
+
+    return prediction_response(
+        results[0],
+        (perf_counter() - started) * 1000
+    )
 
 
-@app.get("/api/models/metrics", response_model=list[ModelMetricResponse])
+@app.get(
+    "/api/models/metrics",
+    response_model=list[ModelMetricResponse]
+)
 def frontend_model_metrics():
+
     if not MODEL_METRICS_PATH.exists():
         return []
 
     metrics = pd.read_csv(MODEL_METRICS_PATH)
+
     required = {"Model", "MAE", "RMSE", "NASA_Score"}
+
     if not required.issubset(metrics.columns):
         raise RuntimeError(
             f"Model metrics file is missing columns: "
@@ -539,8 +593,11 @@ def frontend_model_metrics():
     response_model_exclude_unset=True,
 )
 def frontend_anomalies():
+
     data = load_test_data()
+
     anomaly_features = data[ANOMALY_FEATURES]
+
     labels = anomaly_model.predict(anomaly_features)
     scores = anomaly_model.decision_function(anomaly_features)
 
@@ -560,23 +617,30 @@ def frontend_anomalies():
     response_model=list[EvalPointResponse],
 )
 def frontend_evaluation(engine_id: int):
+
     if not TEST_PREDICTIONS_PATH.exists() or not TEST_DATA_PATH.exists():
         return []
 
     predictions = pd.read_csv(TEST_PREDICTIONS_PATH)
+
     required = {"Engine_ID", "Actual_RUL", "Predicted_RUL"}
+
     if not required.issubset(predictions.columns):
         raise RuntimeError(
             f"Test predictions file is missing columns: "
             f"{sorted(required.difference(predictions.columns))}"
         )
 
-    selected = predictions[predictions["Engine_ID"] == engine_id]
+    selected = predictions[
+        predictions["Engine_ID"] == engine_id
+    ]
+
     if selected.empty:
         return []
 
     engine = engine_readings(engine_id)
     final_cycle = int(engine["cycle"].max())
+
     return [
         {
             "cycle": final_cycle,
@@ -587,14 +651,56 @@ def frontend_evaluation(engine_id: int):
     ]
 
 
+# --------------------------------------------------
+# SHAP EXPLANATION ENDPOINT
+# --------------------------------------------------
+
 @app.get(
     "/api/engines/{engine_id}/explanation",
-    response_model=ExplanationResponse | None,
+    response_model=ExplanationResponse,
 )
 def frontend_explanation(engine_id: int):
-    engine_readings(engine_id)
-    return None
 
+    engine = engine_readings(engine_id)
+
+    features = create_features(engine)
+
+    if features.empty:
+        raise HTTPException(
+            status_code=400,
+            detail="Not enough sensor readings for SHAP explanation.",
+        )
+
+    latest = features.tail(1).copy()
+
+    X = latest[MODEL_FEATURES]
+
+    explainer = get_shap_explainer()
+
+    shap_values = explainer.shap_values(X)
+
+    values = np.asarray(shap_values).reshape(-1)
+
+    contributions = [
+        {
+            "feature": feature.replace("sensor_", "s_", 1),
+            "shap": float(value),
+        }
+        for feature, value in zip(MODEL_FEATURES, values)
+    ]
+
+    return {
+        "engine_id": engine_id,
+        "base_value": float(
+            np.asarray(explainer.expected_value).reshape(-1)[0]
+        ),
+        "contributions": contributions,
+    }
+
+
+# --------------------------------------------------
+# CUSTOM PREDICTION ENDPOINT
+# --------------------------------------------------
 
 @app.post(
     "/api/predict",
@@ -602,20 +708,29 @@ def frontend_explanation(engine_id: int):
     response_model_exclude_unset=True,
 )
 def frontend_predict(request: SensorPredictionRequest):
+
     if not request.sensors:
-        raise HTTPException(status_code=400, detail="Sensor arrays are required.")
+        raise HTTPException(
+            status_code=400,
+            detail="Sensor arrays are required."
+        )
 
     readings = {}
     lengths = set()
+
     for key, values in request.sensors.items():
+
         column = key
+
         if key.startswith("s_") and key[2:].isdigit():
             column = f"sensor_{int(key[2:])}"
+
         if column in readings:
             raise HTTPException(
                 status_code=400,
                 detail=f"Duplicate sensor column: {column}",
             )
+
         readings[column] = values
         lengths.add(len(values))
 
@@ -625,7 +740,11 @@ def frontend_predict(request: SensorPredictionRequest):
             detail="All sensor arrays must have the same non-zero length.",
         )
 
-    missing_columns = [column for column in RAW_COLUMNS if column not in readings]
+    missing_columns = [
+        column for column in RAW_COLUMNS
+        if column not in readings
+    ]
+
     if missing_columns:
         raise HTTPException(
             status_code=400,
@@ -636,17 +755,21 @@ def frontend_predict(request: SensorPredictionRequest):
         )
 
     data = pd.DataFrame(readings)
+
     engine_ids = data["engine_id"].to_numpy(dtype=float)
+
     if not np.isfinite(engine_ids).all():
         raise HTTPException(
             status_code=400,
             detail="Engine IDs must be finite integers.",
         )
+
     if data["engine_id"].nunique() != 1:
         raise HTTPException(
             status_code=400,
             detail="A prediction request must contain readings for one engine.",
         )
+
     if not np.equal(engine_ids, np.floor(engine_ids)).all():
         raise HTTPException(
             status_code=400,
@@ -654,14 +777,23 @@ def frontend_predict(request: SensorPredictionRequest):
         )
 
     started = perf_counter()
+
     try:
         results = run_prediction(data)
+
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        ) from error
 
     if not results:
         raise HTTPException(
             status_code=400,
             detail="No prediction is available for the supplied readings.",
         )
-    return prediction_response(results[0], (perf_counter() - started) * 1000)
+
+    return prediction_response(
+        results[0],
+        (perf_counter() - started) * 1000
+    )
