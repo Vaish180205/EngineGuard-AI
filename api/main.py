@@ -673,6 +673,72 @@ def frontend_explanation(engine_id: int):
 )
 def frontend_explanations():
 
+    # Load test sensor readings for all engines
+    test_data = load_test_data()
+
+    # Generate the same features used by the RUL model
+    features = create_features(test_data)
+
+    if features.empty:
+        raise HTTPException(
+            status_code=400,
+            detail="No engine features available for SHAP explanations.",
+        )
+
+    # Keep only the latest reading for each engine
+    latest = (
+        features.sort_values(["engine_id", "cycle"])
+        .groupby("engine_id")
+        .tail(1)
+        .sort_values("engine_id")
+        .reset_index(drop=True)
+    )
+
+    X = latest[MODEL_FEATURES]
+
+    # Reuse the cached SHAP explainer
+    explainer = get_shap_explainer()
+
+    # Calculate SHAP values for all engines in one batch
+    shap_values = np.asarray(explainer.shap_values(X))
+
+    # Handle a possible extra output dimension
+    if shap_values.ndim == 3:
+        shap_values = shap_values[:, :, 0]
+
+    base_value = float(
+        np.asarray(explainer.expected_value).reshape(-1)[0]
+    )
+
+    results = []
+
+    for index, row in latest.iterrows():
+
+        contributions = [
+            {
+                "feature": feature.replace("sensor_", "s_", 1),
+                "shap": float(value),
+            }
+            for feature, value in zip(
+                MODEL_FEATURES,
+                shap_values[index],
+            )
+        ]
+
+        results.append({
+            "engine_id": int(row["engine_id"]),
+            "base_value": base_value,
+            "contributions": contributions,
+        })
+
+    return results
+
+@app.get(
+    "/api/explanations",
+    response_model=list[ExplanationResponse],
+)
+def frontend_explanations():
+
     engine_ids = (
         load_test_data()["engine_id"]
         .drop_duplicates()
