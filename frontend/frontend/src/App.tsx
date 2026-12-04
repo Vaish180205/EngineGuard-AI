@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Cog } from "lucide-react";
 import Home from "./pages/Home";
 import CustomPrediction from "./pages/CustomPrediction";
-const LINKS = [["overview","Overview"],["monitoring","Engine Monitoring"],["analytics","Sensor Analytics"],["rul","RUL Prediction"],["models","Model Intelligence"],["explainability","Explainability"],["anomalies","Anomalies"],["maintenance","Maintenance"],["about","About"],["custom-prediction","Custom Prediction"]];
+const LINKS = [["overview","Overview"],["monitoring","Engine Monitoring"],["analytics","Sensor Analytics"],["rul","RUL Prediction"],["models","Model Intelligence"],["anomalies","Anomalies"],["maintenance","Maintenance"],["about","About"],["custom-prediction","Custom Prediction"]];
 export default function App() {
   const [customPrediction, setCustomPrediction] = useState(() => window.location.hash === "#custom-prediction");
 

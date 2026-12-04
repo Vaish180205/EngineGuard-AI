@@ -5,7 +5,6 @@ from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
-import shap
 import joblib
 import numpy as np
 import pandas as pd
@@ -217,17 +216,6 @@ class EvalPointResponse(BaseModel):
     predicted_rul: float
 
 
-class ExplanationContributionResponse(BaseModel):
-    feature: str
-    shap: float
-
-
-class ExplanationResponse(BaseModel):
-    engine_id: int
-    base_value: float
-    contributions: list[ExplanationContributionResponse]
-
-
 # --------------------------------------------------
 # FEATURE ENGINEERING
 # --------------------------------------------------
@@ -257,20 +245,6 @@ def create_features(data: pd.DataFrame) -> pd.DataFrame:
         data[f"{sensor}_trend"] = grouped.diff()
 
     return data.dropna().copy()
-
-
-# --------------------------------------------------
-# CACHED SHAP EXPLAINER
-# --------------------------------------------------
-
-@lru_cache(maxsize=1)
-def get_shap_explainer():
-
-    return shap.TreeExplainer(
-        rul_model,
-        feature_perturbation="tree_path_dependent",
-        model_output="raw",
-    )
 
 
 # --------------------------------------------------
@@ -640,178 +614,6 @@ def frontend_evaluation(engine_id: int):
         }
         for _, row in selected.iterrows()
     ]
-
-
-# --------------------------------------------------
-# SHAP EXPLANATION ENDPOINT
-# --------------------------------------------------
-
-@app.get(
-    "/api/engines/{engine_id}/explanation",
-    response_model=ExplanationResponse,
-)
-def frontend_explanation(engine_id: int):
-
-    engine = engine_readings(engine_id)
-
-    features = create_features(engine)
-
-    if features.empty:
-        raise HTTPException(
-            status_code=400,
-            detail="Not enough sensor readings for SHAP explanation.",
-        )
-
-    latest = features.tail(1).copy()
-
-    return create_explanations(latest)[0]
-
-
-@app.get(
-    "/api/explanations",
-    response_model=list[ExplanationResponse],
-)
-def frontend_explanations():
-
-    # Load test sensor readings for all engines
-    test_data = load_test_data()
-
-    # Generate the same features used by the RUL model
-    features = create_features(test_data)
-
-    if features.empty:
-        raise HTTPException(
-            status_code=400,
-            detail="No engine features available for SHAP explanations.",
-        )
-
-    # Keep only the latest reading for each engine
-    latest = (
-        features.sort_values(["engine_id", "cycle"])
-        .groupby("engine_id")
-        .tail(1)
-        .sort_values("engine_id")
-        .reset_index(drop=True)
-    )
-
-    X = latest[MODEL_FEATURES]
-
-    # Reuse the cached SHAP explainer
-    explainer = get_shap_explainer()
-
-    # Calculate SHAP values for all engines in one batch
-    shap_values = np.asarray(explainer.shap_values(X))
-
-    # Handle a possible extra output dimension
-    if shap_values.ndim == 3:
-        shap_values = shap_values[:, :, 0]
-
-    base_value = float(
-        np.asarray(explainer.expected_value).reshape(-1)[0]
-    )
-
-    results = []
-
-    for index, row in latest.iterrows():
-
-        contributions = [
-            {
-                "feature": feature.replace("sensor_", "s_", 1),
-                "shap": float(value),
-            }
-            for feature, value in zip(
-                MODEL_FEATURES,
-                shap_values[index],
-            )
-        ]
-
-        results.append({
-            "engine_id": int(row["engine_id"]),
-            "base_value": base_value,
-            "contributions": contributions,
-        })
-
-    return results
-
-@app.get(
-    "/api/explanations",
-    response_model=list[ExplanationResponse],
-)
-def frontend_explanations():
-
-    engine_ids = (
-        load_test_data()["engine_id"]
-        .drop_duplicates()
-        .head(20)
-        .tolist()
-    )
-
-    if not engine_ids:
-        return []
-
-    engines = [
-        engine_readings(int(engine_id))
-        for engine_id in engine_ids
-    ]
-
-    features = create_features(
-        pd.concat(engines, ignore_index=True)
-    )
-
-    latest = (
-        features.groupby("engine_id", sort=True)
-        .tail(1)
-        .copy()
-    )
-
-    if latest.empty:
-        return []
-
-    return create_explanations(latest)
-
-
-def create_explanations(latest: pd.DataFrame) -> list[dict]:
-
-    X = latest[MODEL_FEATURES]
-    explainer = get_shap_explainer()
-    shap_values = explainer.shap_values(X)
-
-    if isinstance(shap_values, list):
-        shap_values = shap_values[0]
-
-    values = np.asarray(shap_values)
-
-    if values.ndim == 1:
-        values = values.reshape(1, -1)
-
-    if values.shape != (len(latest), len(MODEL_FEATURES)):
-        raise RuntimeError(
-            "SHAP returned values with an unexpected shape: "
-            f"{values.shape}."
-        )
-
-    base_value = float(
-        np.asarray(explainer.expected_value).reshape(-1)[0]
-    )
-
-    explanations = []
-
-    for row_index, (_, row) in enumerate(latest.iterrows()):
-        contributions = [
-            {
-                "feature": feature.replace("sensor_", "s_", 1),
-                "shap": float(value),
-            }
-            for feature, value in zip(MODEL_FEATURES, values[row_index])
-        ]
-
-        explanations.append({
-            "engine_id": int(row["engine_id"]),
-            "base_value": base_value,
-            "contributions": contributions,
-        })
-
-    return explanations
 
 
 # --------------------------------------------------

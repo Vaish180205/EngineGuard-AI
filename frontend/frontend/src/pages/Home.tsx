@@ -7,7 +7,6 @@ import { RulGauge } from "../components/RulGauge";
 import Hero3D from "../components/hero3d/Hero3D";
 import { HeroPanels, HeroTelemetry } from "../components/HeroPanels";
 import { HeroStats } from "../components/HeroStats";
-import { Explainability } from "./sections/Explainability";
 import { Anomalies } from "./sections/Anomalies";
 import { Monitoring } from "./sections/Monitoring";
 import { Maintenance } from "./sections/Maintenance";
@@ -49,7 +48,6 @@ export default function Home() {
 
     <ModelComparison/>
     <ActualVsPredicted id={id}/>
-    <Explainability engines={engines.data ?? []} id={id}/>
     <Anomalies id={id} series={sensors.data}/>
     <Maintenance engines={engines.data ?? []} onSelect={setId}/>
 
