@@ -30,3 +30,21 @@ Thumbs.db
 
 # Logs
 *.log
+frontend/frontend/dist/
+frontend/frontend/tsconfig.tsbuildinfo
+
+# Deployment files
+!models/
+!models/random_forest_capped_fd001.pkl
+!models/validated_healthy_baseline.pkl
+!data/
+!data/processed/
+!data/raw/
+
+# Re-ignore all data contents except the deployment files
+/data/raw/*
+/data/processed/*
+!data/raw/test_FD001.txt
+!data/processed/train_FD001_features.csv
+!data/processed/capped_rf_test_predictions.csv
+!data/processed/final_model_comparison.csv
